@@ -25,6 +25,11 @@ COPY . .
 # Build the application
 RUN pnpm build
 
+# Include the native libSQL binding when Nitro omits it from the server bundle.
+RUN binding="@libsql/linux-$(node -p process.arch)-gnu" && \
+    mkdir -p .output/server/node_modules/@libsql && \
+    cp -r node_modules/.pnpm/libsql@*/node_modules/"$binding"/. ".output/server/node_modules/$binding/"
+
 # Production runtime image
 FROM node:${NODE_VERSION}-slim AS runtime
 
