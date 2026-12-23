@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createTestContext } from '#tests/utils/fs-utils'
-import { writeFileSync, mkdirSync } from 'node:fs'
+import { writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
+import { text } from 'node:stream/consumers'
 import { join } from 'node:path'
 
 import getHandler from '#server/api/attachment/[file].get'
@@ -33,22 +34,48 @@ describe('server/api/attachment', () => {
   })
 
   describe('[file].get', () => {
-    it('should return file stream if exists', async () => {
-      const fileName = 'test.txt'
-      const content = 'hello world'
-      writeFileSync(join(testContext.uploadsDir, 'attachments', fileName), content)
+    it('streams an encoded attachment name without changing its contents', async () => {
+      const fileName = 'test file.txt'
+      writeFileSync(join(testContext.uploadsDir, 'attachments', fileName), 'hello world')
+      const event = { context: { params: { file: encodeURIComponent(fileName) } } } as any
 
-      const event = {
-        context: { params: { file: fileName } }
-      } as any
+      expect(await text(await getHandler(event))).toBe('hello world')
+    })
 
-      const result = await getHandler(event)
-      // Result should be a ReadStream
-      expect(result).toBeDefined()
-      expect(result.path).toBeDefined()
+    it.each(['root', 'PDF token'])('rejects traversal with a %s', async access => {
+      const verifyToken = vi.fn().mockResolvedValue(true)
+      writeFileSync(join(testContext.uploadsDir, 'outside.txt'), 'private')
+      if (access === 'PDF token') {
+        vi.mocked(getUserSession).mockResolvedValueOnce({} as any)
+        vi.mocked(getRequestHeader).mockReturnValueOnce('valid-token')
+        vi.stubGlobal('verifyPdfToken', verifyToken)
+      }
 
-      // Allow time for pending stream operations to settle before cleanup
-      await new Promise(resolve => setTimeout(resolve, 100))
+      const event = { context: { params: { file: '..%2Foutside.txt' } } } as any
+      await expect(getHandler(event)).rejects.toMatchObject({ statusCode: 404 })
+      if (access === 'PDF token') {
+        expect(verifyToken).toHaveBeenCalledWith('valid-token')
+      }
+    })
+
+    it('rejects an encoded absolute path', async () => {
+      const outside = join(testContext.uploadsDir, 'outside.txt')
+      writeFileSync(outside, 'private')
+      const event = { context: { params: { file: encodeURIComponent(outside) } } } as any
+      await expect(getHandler(event)).rejects.toMatchObject({ statusCode: 404 })
+    })
+
+    it('rejects a symlink to a file outside attachments', async () => {
+      const outside = join(testContext.uploadsDir, 'outside.txt')
+      writeFileSync(outside, 'private')
+      symlinkSync(outside, join(testContext.uploadsDir, 'attachments', 'link.txt'))
+      const event = { context: { params: { file: 'link.txt' } } } as any
+      await expect(getHandler(event)).rejects.toMatchObject({ statusCode: 404 })
+    })
+
+    it.each(['.', '..', '..%5Coutside.txt', 'C%3Afile.txt', 'file%00.txt'])('rejects %s', async file => {
+      const event = { context: { params: { file } } } as any
+      await expect(getHandler(event)).rejects.toMatchObject({ statusCode: 404 })
     })
 
     it('should throw 404 if file missing', async () => {

@@ -1,4 +1,4 @@
-import { createReadStream, existsSync } from 'node:fs'
+import { constants, lstat, open } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { uploadPath } from '~~/server/folder'
 import mime from 'mime'
@@ -36,11 +36,10 @@ export default defineEventHandlerWithError(async event => {
     await authorize(event, viewAttachment, fileName, { shared })
   }
 
-  // Construct the path to your file. Adjust the base folder as needed.
-  const filePath = resolve(uploadPath, 'attachments', fileName)
-
-  // Check if the file exists
-  if (!existsSync(filePath)) {
+  // Uploads are single filenames. Reject both separator styles and Windows drive/stream syntax.
+  const invalidName = fileName === '.' || fileName === '..' || /[\\/:]/.test(fileName) || fileName.includes('\0')
+  const filePath = invalidName ? null : resolve(uploadPath, 'attachments', fileName)
+  if (!filePath || !(await lstat(filePath)).isFile()) {
     const t = await useTranslation(event)
     throw createError({
       statusCode: 404,
@@ -57,6 +56,7 @@ export default defineEventHandlerWithError(async event => {
     'Cache-Control': 'no-cache'
   })
 
-  // Stream the file back as the response
-  return createReadStream(filePath)
+  // Prevent a symlink swap between lstat and open on platforms supporting O_NOFOLLOW.
+  const handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  return handle.createReadStream()
 })
